@@ -1,0 +1,23 @@
+# R project files
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj.user
+
+# Environment / credentials
+.Renviron
+.env
+
+# Temp files
+temp/
+
+# Large data outputs (reference shared Cleaned_Data/ instead)
+outputs/*.csv
+outputs/*.xlsx
+plots/*.png
+plots/*.pdf
+
+# OS files
+.DS_Store
+Thumbs.db
