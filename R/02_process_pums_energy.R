@@ -16,7 +16,8 @@
 # - ELEP and GASP are monthly; multiplied by 12 to annualize
 # - FULP is already annual
 # - ELEP/GASP/FULP == 0 (not used) and == 1 (included in rent) are treated as NA
-# - POVPIP (Census income-to-poverty %) approximates HHS FPL for bracket assignment
+# - YRBLT is a continuous year in 2024 PUMS (not the old 1-7 category codes)
+# - FPL bracket derived from HINCP / HHS 2024 poverty threshold(NP); no POVPIP on HH file
 
 library(tidyverse)
 library(janitor)
@@ -27,15 +28,21 @@ output_dir <- "../../../Cleaned_Data/us_census/pums"
 
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
-# --- State list ---
-states <- c(
-  "al", "ak", "az", "ar", "ca", "co", "ct", "de", "dc", "fl",
-  "ga", "hi", "id", "il", "in", "ia", "ks", "ky", "la", "me",
-  "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh",
-  "nj", "nm", "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri",
-  "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi",
-  "wy", "pr"
+# --- State list and FIPS crosswalk ---
+# Census FTP zips are named csv_h[abbr].zip but extract to psam_h[fips].csv
+state_fips <- c(
+  al = "01", ak = "02", az = "04", ar = "05", ca = "06", co = "08",
+  ct = "09", de = "10", dc = "11", fl = "12", ga = "13", hi = "15",
+  id = "16", il = "17", `in` = "18", ia = "19", ks = "20", ky = "21",
+  la = "22", me = "23", md = "24", ma = "25", mi = "26", mn = "27",
+  ms = "28", mo = "29", mt = "30", ne = "31", nv = "32", nh = "33",
+  nj = "34", nm = "35", ny = "36", nc = "37", nd = "38", oh = "39",
+  ok = "40", or = "41", pa = "42", ri = "44", sc = "45", sd = "46",
+  tn = "47", tx = "48", ut = "49", vt = "50", va = "51", wa = "53",
+  wv = "54", wi = "55", wy = "56", pr = "72"
 )
+
+states <- names(state_fips)
 
 # --- Cohort recoding ---
 
@@ -79,33 +86,39 @@ recode_hfl <- function(hfl) {
   )
 }
 
-# PUMS YBL codes 1 (2020+) and 2 (2010-2019) both map to LEAD's "2010+" bucket
-recode_ybl <- function(ybl) {
+# YRBLT is a continuous year value in 2024 PUMS (e.g., 1985, 2003)
+recode_ybl <- function(yrblt) {
   case_when(
-    ybl %in% c(1, 2) ~ "2010+",
-    ybl == 3         ~ "2000-09",
-    ybl == 4         ~ "1980-99",
-    ybl == 5         ~ "1960-79",
-    ybl == 6         ~ "1940-59",
-    ybl == 7         ~ "<1940",
-    TRUE             ~ NA_character_
+    yrblt >= 2010              ~ "2010+",
+    yrblt >= 2000 & yrblt < 2010 ~ "2000-09",
+    yrblt >= 1980 & yrblt < 2000 ~ "1980-99",
+    yrblt >= 1960 & yrblt < 1980 ~ "1960-79",
+    yrblt >= 1940 & yrblt < 1960 ~ "1940-59",
+    yrblt < 1940               ~ "<1940",
+    TRUE                       ~ NA_character_
   )
 }
 
-recode_fpl <- function(povpip) {
+# FPL bracket derived from HINCP (adj) and NP using 2024 HHS poverty guidelines
+# (contiguous 48 + DC thresholds used for all states including AK, HI, PR)
+# Base: $15,060 for 1 person; +$5,380 per additional person
+recode_fpl <- function(hincp_adj, np) {
+  fpl_threshold <- 15060 + pmax(0L, as.integer(np) - 1L) * 5380
+  fpl_ratio     <- (hincp_adj / fpl_threshold) * 100
   case_when(
-    povpip <= 100                ~ "0-100%",
-    povpip > 100 & povpip <= 150 ~ "100-150%",
-    povpip > 150 & povpip <= 200 ~ "150-200%",
-    povpip > 200 & povpip <= 400 ~ "200-400%",
-    povpip > 400                 ~ "400%+",
-    TRUE                         ~ NA_character_
+    fpl_ratio <= 100                 ~ "0-100%",
+    fpl_ratio > 100 & fpl_ratio <= 150 ~ "100-150%",
+    fpl_ratio > 150 & fpl_ratio <= 200 ~ "150-200%",
+    fpl_ratio > 200 & fpl_ratio <= 400 ~ "200-400%",
+    fpl_ratio > 400                  ~ "400%+",
+    TRUE                             ~ NA_character_
   )
 }
 
 # --- Process one state ---
 process_state <- function(state_abbr) {
-  input_file  <- file.path(raw_dir, paste0("psam_h", state_abbr, ".csv"))
+  fips        <- state_fips[[state_abbr]]
+  input_file  <- file.path(raw_dir, paste0("psam_h", fips, ".csv"))
   output_file <- file.path(output_dir, paste0(state_abbr, "_puma_cohort_summary.csv"))
 
   if (!file.exists(input_file)) {
@@ -116,8 +129,8 @@ process_state <- function(state_abbr) {
   cat(sprintf("  %-4s  Reading...", state_abbr))
 
   needed_cols <- c("SERIALNO", "PUMA", "WGTP", "ADJHSG", "ADJINC",
-                   "TEN", "BLD", "HFL", "YBL",
-                   "ELEP", "GASP", "FULP", "HINCP", "POVPIP")
+                   "TEN", "BLD", "HFL", "YRBLT", "NP",
+                   "ELEP", "GASP", "FULP", "HINCP")
 
   raw <- read.csv(input_file, stringsAsFactors = FALSE) %>%
     as_tibble() %>%
@@ -162,8 +175,8 @@ process_state <- function(state_abbr) {
       ten    = recode_tenure(ten),
       bld    = recode_bld(bld),
       hfl    = recode_hfl(hfl),
-      ybl    = recode_ybl(ybl),
-      fpl150 = recode_fpl(povpip),
+      ybl    = recode_ybl(yrblt),
+      fpl150 = recode_fpl(hincp_adj, np),
       puma   = as.character(puma)
     ) %>%
     filter(!is.na(ten), !is.na(bld), !is.na(hfl), !is.na(ybl), !is.na(fpl150))
