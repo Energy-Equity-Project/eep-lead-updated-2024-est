@@ -44,9 +44,9 @@ dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 #            B25040_007=wood, B25040_008=solar, B25040_009=other, B25040_010=no fuel
 hfl_map <- tibble(
   variable = paste0("B25040_0", str_pad(2:10, 2, pad = "0")),
-  hfl      = c("UTILITY GAS", "BOTTLED/TANK/LP GAS", "ELECTRICITY",
-               "FUEL OIL/KEROSENE", "COAL/COKE", "WOOD", "SOLAR",
-               "OTHER FUEL", "NO FUEL")
+  hfl      = c("UTILITY GAS", "BOTTLED GAS", "ELECTRICITY",
+               "FUEL OIL", "COAL", "WOOD", "SOLAR",
+               "OTHER", "NONE")
 )
 
 # C17002: Ratio of Income to Poverty Level (last 12 months)

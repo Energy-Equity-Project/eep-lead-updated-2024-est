@@ -65,7 +65,7 @@ if (length(val_files) > 0) {
 }
 
 # --- Write methodology comparison document ---
-doc_content <- glue::glue('
+doc_content <- glue::glue(r"[
 # Methodology Comparison: DOE LEAD vs. EEP LEAD 2024 Estimate
 
 **Date:** {format(Sys.Date(), "%B %d, %Y")}
@@ -140,7 +140,7 @@ but typically 2-4 years behind (current: 2018-2022).
 
 2. **Tract-level allocation (Script 04):**
    - Pull ACS 2024 published table marginals at tract level (B25003, B25040, C17002)
-   - For each tract, weight PUMA cohort averages by the tract\\'s marginal
+   - For each tract, weight PUMA cohort averages by the tract's marginal
      distributions (independence assumption — simpler than full IPF)
    - Energy costs weighted by heating fuel (HFL) distribution
    - Income weighted by FPL bracket distribution
@@ -194,7 +194,7 @@ Based on validation against 2022 DOE LEAD (see 06_validation.R):
 
 ---
 
-## Monitoring DOE\\\'s Official Update
+## Monitoring DOE's Official Update
 
 DOE is expected to release LEAD using 2020-2024 PUMS data (estimated 2026-2028).
 When released, compare against this EEP estimate to assess:
@@ -207,7 +207,7 @@ This comparison would be a methodological contribution to the field.
 ---
 
 *Energy Equity Project — energyequityproject.org*
-')
+]")
 
 doc_file <- file.path(output_dir, "07_methodology_comparison.md")
 writeLines(doc_content, doc_file)

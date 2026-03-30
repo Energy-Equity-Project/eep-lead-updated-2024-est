@@ -58,30 +58,31 @@ recode_tenure <- function(ten) {
 #           06=5-9, 07=10-19, 08=20-49, 09=50+, 10=boat/RV/van
 recode_bld <- function(bld) {
   case_when(
-    bld == 2         ~ "1 DETACHED",
-    bld == 3         ~ "1 ATTACHED",
-    bld %in% c(4, 5) ~ "2-4",
-    bld == 6         ~ "5-9",
-    bld == 7         ~ "10-19",
-    bld == 8         ~ "20-49",
-    bld == 9         ~ "50+",
-    bld == 1         ~ "MOBILE",
-    bld == 10        ~ "OTHER",
-    TRUE             ~ NA_character_
+    bld == 2  ~ "1 DETACHED",
+    bld == 3  ~ "1 ATTACHED",
+    bld == 4  ~ "2 UNIT",
+    bld == 5  ~ "3-4 UNIT",
+    bld == 6  ~ "5-9 UNIT",
+    bld == 7  ~ "10-19 UNIT",
+    bld == 8  ~ "20-49 UNIT",
+    bld == 9  ~ "50+ UNIT",
+    bld == 1  ~ "MOBILE_TRAILER",
+    bld == 10 ~ "BOAT_RV_VAN",
+    TRUE      ~ NA_character_
   )
 }
 
 recode_hfl <- function(hfl) {
   case_when(
     hfl == 1 ~ "UTILITY GAS",
-    hfl == 2 ~ "BOTTLED/TANK/LP GAS",
+    hfl == 2 ~ "BOTTLED GAS",
     hfl == 3 ~ "ELECTRICITY",
-    hfl == 4 ~ "FUEL OIL/KEROSENE",
-    hfl == 5 ~ "COAL/COKE",
+    hfl == 4 ~ "FUEL OIL",
+    hfl == 5 ~ "COAL",
     hfl == 6 ~ "WOOD",
     hfl == 7 ~ "SOLAR",
-    hfl == 8 ~ "OTHER FUEL",
-    hfl == 9 ~ "NO FUEL",
+    hfl == 8 ~ "OTHER",
+    hfl == 9 ~ "NONE",
     TRUE     ~ NA_character_
   )
 }
@@ -89,12 +90,12 @@ recode_hfl <- function(hfl) {
 # YRBLT is a continuous year value in 2024 PUMS (e.g., 1985, 2003)
 recode_ybl <- function(yrblt) {
   case_when(
-    yrblt >= 2010              ~ "2010+",
-    yrblt >= 2000 & yrblt < 2010 ~ "2000-09",
+    yrblt >= 2020              ~ "2020+",
+    yrblt >= 2000 & yrblt < 2020 ~ "2000-19",
     yrblt >= 1980 & yrblt < 2000 ~ "1980-99",
     yrblt >= 1960 & yrblt < 1980 ~ "1960-79",
     yrblt >= 1940 & yrblt < 1960 ~ "1940-59",
-    yrblt < 1940               ~ "<1940",
+    yrblt < 1940               ~ "BEFORE 1940",
     TRUE                       ~ NA_character_
   )
 }
@@ -188,12 +189,21 @@ process_state <- function(state_abbr) {
       avg_income           = sum(wgtp * hincp_adj,   na.rm = TRUE) / sum(wgtp[!is.na(hincp_adj)]),
       avg_electricity_cost = sum(wgtp * elep_annual, na.rm = TRUE) / sum(wgtp[!is.na(elep_annual)]),
       avg_gas_cost         = sum(wgtp * gasp_annual, na.rm = TRUE) / sum(wgtp[!is.na(gasp_annual)]),
-      avg_other_fuel_cost  = sum(wgtp * fulp_annual, na.rm = TRUE) / sum(wgtp[!is.na(fulp_annual)]),
+      # Population-average (not user-only): divide by all units so non-users count as $0.
+      # DOE LEAD treats other fuel similarly (fulp_valid_units ≈ total_units).
+      # Using user-only denominator would inflate avg by ~10× (fuel penetration rate ~10%).
+      avg_other_fuel_cost  = sum(wgtp * fulp_annual, na.rm = TRUE) / sum(wgtp),
       n_units              = sum(wgtp)
     ) %>%
     ungroup() %>%
-    mutate(state = state_abbr) %>%
+    mutate(
+      state    = state_abbr,
+      ten_hfl  = paste(ten, hfl),
+      ten_bld  = paste(ten, bld),
+      ten_ybl6 = paste(ten, ybl)
+    ) %>%
     select(state, puma, ten, bld, hfl, ybl, fpl150,
+           ten_hfl, ten_bld, ten_ybl6,
            avg_income, avg_electricity_cost, avg_gas_cost, avg_other_fuel_cost, n_units)
 
   write.csv(summary, output_file, row.names = FALSE)

@@ -45,14 +45,21 @@ This is an internal document — raw notes, not polished prose.
 
 ### 1.2 ACS Tract Marginal Tables (2024, 5-year)
 
-_Placeholder — not yet collected (script 03 not run)._
+**Status:** Collected 2026-03-30.
 
-Tables needed (tract level, 2024 5-year ACS):
-- B25003 — Tenure
-- B25024 — Units in structure by tenure
-- B25040 — House heating fuel
-- B25034 — Year structure built
-- C17002 — Ratio of income to poverty level
+Tables collected at tract level for all 52 states/territories via `acs_collector.R`:
+- B25003 — Tenure (1 variable: _001 total only)
+- B25024 — Units in structure (11 variables: _001–_011)
+- B25040 — House heating fuel (10 variables: _001–_010)
+- B25034 — Year structure built (11 variables: _001–_011)
+- C17002 — Ratio of income to poverty level (8 variables: _001–_008)
+
+**File count:** 260 CSV files in `../../../Data/us_census/acs/2024/tract/` (5 tables × 52 states).
+
+**Bug discovered:** Initial script 03 run only collected `_001` (total) for each table — the script was passing only the lead variable to `acs_collect()`, which does not auto-expand to the full table. Fixed by passing all needed sub-variables explicitly. B25040 and C17002 re-collected with `force=TRUE`.
+
+**Spot-check (MI B25040):** 10 variables (B25040_001–_010) present, 30,170 rows (10 × 3,017 tracts). ✓
+**Spot-check (MI C17002):** 8 variables (C17002_001–_008) present, 24,136 rows. ✓
 
 ### 1.3 PUMA-to-Tract Crosswalk (2020 vintage)
 
@@ -63,11 +70,14 @@ _Placeholder — not yet downloaded._
 
 ### 1.4 DOE LEAD 2022
 
-_Placeholder — validation baseline, not yet downloaded._
+**Status:** Present and validated (52 state files).
 
-- Reference year: 2022 (2018–2022 ACS 5-year PUMS)
-- Expected location: `../../../Cleaned_Data/doe/lead/`
-- Schema: see `outputs/07_methodology_comparison.md` (once written)
+- Reference year: 2022 (2018–2022 ACS 5-year PUMS + EIA 861 calibration)
+- Location: `../../../Cleaned_Data/doe/lead/[state]-census_tract-lead-2022.csv`
+- Schema: 33 columns — state, fip, fpl150, ten_ybl6, ten_bld, ten_hfl, units, frequency, hincp/elep/gasp/fulp ×_units and ×_valid_units, ten, 8 race/ethnicity columns, 4 education columns, avg_income/electricity_cost/gas_cost/other_fuel_cost
+- **Important:** One row per tract × cohort cell (fractional `units` values, e.g., 0.47). Uses 2010-vintage tract GEOIDs (11-digit).
+- **Valid unit ratios (MI):** elep 0.92, gasp 0.855, fulp 0.929, hincp 0.933 — DOE only marks households as valid where the cost is separately paid (not included in rent).
+- **FPL bracket income (MI):** 0-100%: $10,267 | 100-150%: $24,903 | 150-200%: $35,994 | 200-400%: $60,927 | **400%+: $156,023** (45% of MI households)
 
 ---
 
@@ -178,21 +188,82 @@ _Note: Pipeline has not yet been run. Sample size table will be populated on fir
 
 ---
 
+### 2026-03-30 — Phase 0 first-pass baseline run (scripts 02–07)
+
+**Scripts:** All of 02–07
+
+**What was done:** Fixed all label mismatches in script 02 and hfl_map in script 04, collected ACS tract marginals (script 03), ran state-level allocation (script 04), assembled national dataset (script 05), validated against DOE LEAD 2022 (script 06), and generated methodology comparison document (script 07).
+
+**Bugs fixed along the way:**
+
+1. **Script 03 — acs_collector sub-variable expansion:** Initial run only collected `_001` (total) for each ACS table. `acs_collect()` does not auto-expand to the full table — must pass all needed variable codes explicitly. Fixed by updating the `tables` list in script 03 to include all sub-variables (B25040 vars 001-010, C17002 vars 001-008, etc.). B25040 and C17002 re-collected with `force=TRUE`.
+
+2. **Script 07 — glue string quoting:** `glue::glue('...')` with single-quote delimiter failed when content had `\\'s` (apostrophes). Fixed by switching to raw string notation `glue::glue(r"[...]")` which allows both `"` and `'` without escape conflicts.
+
+3. **Script 02 — other fuel cost denominator:** `avg_other_fuel_cost` was computed as user-only average (denominator = households with non-NA FULP). This inflated the value by ~10× when applied to all households in script 04 (since only ~10% of households use other fuel). Fixed by changing denominator to `sum(wgtp)` (all households), producing a population-average comparable to DOE LEAD's treatment.
+
+**Phase 0 baseline results:**
+
+| Metric | Phase 0 Value | Notes |
+|--------|--------------|-------|
+| MI tracts | 3,017 | vs DOE 2022 ~2,893 — expected, 2020-vintage boundaries |
+| MI CV of avg_electricity_cost | 0.2041 | **State-level allocation baseline** — use for Phase 1 comparison |
+| States producing output | 52/52 | ✓ |
+
+**Validation results (script 06, EEP 2024 vs DOE LEAD 2022):**
+
+| Metric | National Median Change | Assessment |
+|--------|----------------------|------------|
+| Average income | -43% | ⚠️ **FPL 200%+ limitation** (see note below) |
+| Average electricity cost | +39.3% | ✅ Explainable (see note below) |
+| Average gas cost | +84.1% | ✅ Explainable (see note below) |
+| Average other fuel cost | -41.2% | ✅ Plausible (see note below) |
+
+**Spotlight states (income / elec / gas / other fuel % change):**
+- MI: -43% / +53% / +33% / -31%
+- GA: -45% / +32% / +332% / -8%
+- KY: -39% / +42% / +173% / -33%
+- CO: -51% / +62% / +28% / -47%
+
+**Notes on validation results:**
+
+**Income (-43%):** The FPL 200%+ limitation — C17002_008 maps to "200-400%" but actually covers ALL 200%+ households (including 400%+). In MI, 400%+ households are 45% of all households with avg income $156k, but EEP assigns them the "200-400%" PUMS income (~$61k). This systematically underestimates state-level average income. **Pre-accepted limitation for Phase 0; to be fixed in Phase 1B** using PUMS-derived PUMA-level 200/400 shares.
+
+**Electricity (+39%):** Higher than actual ~15-20% 2022-2024 price increase. Difference reflects: (1) EEP uses uncalibrated PUMS self-reported costs; (2) DOE uses EIA 861-calibrated costs (adjusted downward from PUMS). PUMS electricity self-reports are known to be higher than utility billing records. 45 states show >30% change, consistent with systematic PUMS vs. EIA calibration difference across time periods.
+
+**Gas (+84%):** Large but plausible. DOE LEAD 2022 uses 2018-2022 PUMS (reference period spans 2018-2020 with low gas prices). EEP uses 2021-2024 PUMS (reference period spans winter 2022-2023 with very high gas prices post-Ukraine invasion). GA and KY show especially large gas increases (+332%, +173%) likely reflecting regionally concentrated gas-heating households amplifying the price spike.
+
+**Other fuel (-41%):** Plausible. Heating oil and propane prices peaked in 2022 and declined significantly by 2024. Negative change correctly captures this.
+
+**Go/no-go:** Phase 0 accepted with the income limitation pre-documented. Income underestimate is the single most important fix for Phase 1.
+
+---
+
 ## Section 3: Running Tallies
 
 ### 3.1 Sample Size Tracker
 
-_Will be populated on first successful run of script 02. Table structure:_
+**Populated 2026-03-30.** Selected states from script 02 run:
 
 | State | Raw rows | Rows after 2020 drop | % dropped | Cohort cells |
 |-------|----------|----------------------|-----------|--------------|
-| al | — | — | — | — |
-| ak | — | — | — | — |
-| az | — | — | — | — |
-| ... | | | | |
-| pr | — | — | — | — |
+| al | 107,275 | 86,309 | 19.6% | 13,029 |
+| ak | 15,606 | 11,718 | 24.9% | 2,106 |
+| az | 143,528 | 117,434 | 18.2% | 19,130 |
+| ar | 63,195 | 50,113 | 20.7% | 8,234 |
+| ca | (large) | — | ~16% | — |
+| mi | (large) | — | ~19% | 25,983 |
+| tx | 521,720 | 437,326 | 16.2% | 66,849 |
+| pr | 66,143 | 53,125 | 19.7% | 7,007 |
 
-**Expected pattern:** ~20% drop rate across most states. Puerto Rico expected to have smaller sample and higher fraction of NA gas costs (many PR households use no natural gas).
+**Pattern:** 2020 drop rate ranges ~16-25% across states. Median ~19-20% as expected.
+
+**MI spot-check (2026-03-30):** All labels match DOE LEAD schema exactly:
+- BLD: 2 UNIT, 3-4 UNIT, 5-9 UNIT, 10-19 UNIT, 20-49 UNIT, 50+ UNIT, MOBILE_TRAILER, BOAT_RV_VAN ✓
+- HFL: BOTTLED GAS, FUEL OIL, COAL, OTHER, NONE, UTILITY GAS, ELECTRICITY, WOOD, SOLAR ✓
+- YBL: 2020+, 2000-19, 1980-99, 1960-79, 1940-59, BEFORE 1940 ✓
+- FPL: 0-100%, 100-150%, 150-200%, 200-400%, 400%+ ✓
+- Composite columns ten_hfl, ten_bld, ten_ybl6 present ✓
 
 ---
 

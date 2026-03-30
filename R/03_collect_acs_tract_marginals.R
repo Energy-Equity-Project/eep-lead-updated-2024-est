@@ -28,15 +28,21 @@ acs_year       <- 2024
 acs_geography  <- "tract"
 acs_base_path  <- "../../../Data/us_census/acs"
 
-# ACS table codes and the variable used to pull the full table
-# acs_collect() accepts variable codes (e.g., "B25003_001") and pulls all
-# variables in the table automatically.
+# ACS table codes and all variables to collect.
+# acs_collect() requests exactly the variables listed; it does NOT auto-expand
+# to the full table. Include every sub-variable needed for allocation.
+#
+# B25003: only total housing units needed (script 04 uses B25003_001 only)
+# B25024: all 11 unit-type categories (for future PUMA-level allocation)
+# B25040: all 10 heating-fuel categories (required by script 04 hfl_map)
+# B25034: all 11 year-built categories (for future PUMA-level allocation)
+# C17002: all 8 income-to-poverty-ratio brackets (required by script 04 fpl_map)
 tables <- list(
-  B25003 = "B25003_001",  # Tenure: total, owned, rented
-  B25024 = "B25024_001",  # Units in structure
-  B25040 = "B25040_001",  # House heating fuel
-  B25034 = "B25034_001",  # Year structure built
-  C17002 = "C17002_001"   # Ratio of income to poverty level
+  B25003 = "B25003_001",
+  B25024 = paste0("B25024_0", str_pad(1:11, 2, pad = "0")),
+  B25040 = paste0("B25040_0", str_pad(1:10, 2, pad = "0")),
+  B25034 = paste0("B25034_0", str_pad(1:11, 2, pad = "0")),
+  C17002 = paste0("C17002_00", 1:8)
 )
 
 # --- State list ---
