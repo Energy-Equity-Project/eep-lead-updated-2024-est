@@ -284,8 +284,10 @@ if (!has_calibration) {
     clean_names() %>%
     filter(year == 2024,
            !is.na(residential_revenue_usd), residential_revenue_usd > 0) %>%
+    mutate(state = tolower(state)) %>%
     group_by(state) %>%
-    summarise(eia_total_revenue = sum(residential_revenue_usd), .groups = "drop")
+    summarise(eia_total_revenue = sum(residential_revenue_usd)) %>%
+    ungroup()
 
   revenue_check <- map_dfr(states, function(state) {
     f <- file.path(lead_2024_dir, paste0(state, "-census_tract-lead-2024.csv"))
