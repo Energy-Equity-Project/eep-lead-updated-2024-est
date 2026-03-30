@@ -92,10 +92,12 @@ Tables collected at tract level for all 52 states/territories via `acs_collector
 
 ### 1.5 PUMA-to-Tract Crosswalk (2020 vintage)
 
-_Placeholder — not yet downloaded._
+**Status:** Not downloaded — intentionally deferred to Phase 1.
 
 - Target file: `../../../Data/us_census/geo/crosswalks/tab20_puma520_tract20_natl.txt`
 - Source: Census geographic relationships files (2020 geography)
+- The `Data/us_census/geo/crosswalks/` directory does not exist yet.
+- **Phase 0 workaround:** Script 04 uses state-level collapsed PUMA averages instead of PUMA-to-tract crosswalk allocation. This means within-state spatial variation in energy costs comes entirely from ACS tract marginals (fuel mix, FPL distribution), not from actual PUMA-level cost differences. See open question 4 and the script 04 processing log entry for details.
 
 ### 1.6 DOE LEAD 2022
 
@@ -265,6 +267,69 @@ _Note: Pipeline has not yet been run. Sample size table will be populated on fir
 **Other fuel (-41%):** Plausible. Heating oil and propane prices peaked in 2022 and declined significantly by 2024. Negative change correctly captures this.
 
 **Go/no-go:** Phase 0 accepted with the income limitation pre-documented. Income underestimate is the single most important fix for Phase 1.
+
+---
+
+### 2026-03-30 — Script 04: PUMA-to-tract allocation
+
+**Scripts:** `R/04_pums_to_tract_allocation.R`
+
+**What was done:** Allocated PUMA-level cohort averages (from script 02) to census tracts using ACS published marginal distributions at the tract level.
+
+**Methodology:**
+1. For each state, loads PUMA cohort summaries and three ACS tract tables: B25003 (tenure/total units), B25040 (heating fuel distribution), C17002 (income-to-poverty ratio distribution)
+2. Collapses PUMA cohort summaries to state-level weighted averages by HFL and FPL bracket — this is the Phase 0 simplification (see Critical Limitation below)
+3. For each tract, computes heating fuel shares from B25040 and FPL bracket shares from C17002
+4. Allocates state-level averages to each tract using those shares as weights: electricity/gas/other fuel costs weighted by HFL share, income weighted by FPL share
+5. Total units per tract from B25003
+
+**Output:** `../../../Cleaned_Data/doe/lead_eep_2024/[state]-census_tract-lead-2024-step4.csv` (intermediate, deleted by script 05 after assembly)
+
+**Output schema:** `fip`, `total_units`, `avg_electricity_cost`, `avg_gas_cost`, `avg_other_fuel_cost`, `avg_income`, `state`
+
+**Critical limitation — no PUMA-to-tract crosswalk:**
+Script 04 collapses all PUMA cohort data to the state level before allocating to tracts. This means every tract in a given state receives the same state-average energy costs (before marginal adjustment), not PUMA-specific costs. The PUMA-to-tract crosswalk (`tab20_puma520_tract20_natl.txt`) was not downloaded for Phase 0, so proper sub-state PUMA allocation is deferred to Phase 1. The consequence: within-state geographic variation in energy costs is driven entirely by ACS marginal distributions (which fuel type a tract uses, income distribution), not by actual spatial variation in energy costs across PUMAs. This is pre-accepted for Phase 0.
+
+---
+
+### 2026-03-30 — Script 05: national dataset assembly
+
+**Scripts:** `R/05_assemble_national_dataset.R`
+
+**What was done:** Reshaped the 52 state step-4 intermediate files into DOE LEAD-compatible schema and wrote the final output files.
+
+**Key design decisions:**
+- All cohort columns (`fpl150`, `ten_ybl6`, `ten_bld`, `ten_hfl`) are filled with `"ALL"` as placeholders — script 04 does not produce a cohort breakdown yet (no crosswalk, no per-cohort tract output). This will change in Phase 1 when PUMA-to-tract crosswalk is integrated.
+- `frequency = 1` for all rows
+- Computes DOE LEAD-style `*_x_units` weighted product columns (`avg_cost × units`) and `*_valid_units` columns (units if cost is non-NA, else NA)
+- Auto-deletes step-4 intermediate files after successful assembly to prevent confusion with final output
+
+**Output:** `../../../Cleaned_Data/doe/lead_eep_2024/[state]-census_tract-lead-2024.csv` (52 files, final)
+
+**Output schema (20 columns):**
+`state`, `fip`, `fpl150`, `ten_ybl6`, `ten_bld`, `ten_hfl`, `units`, `frequency`, `hincp_x_units`, `elep_x_units`, `gasp_x_units`, `fulp_x_units`, `hincp_valid_units`, `elep_valid_units`, `gasp_valid_units`, `fulp_valid_units`, `avg_income`, `avg_electricity_cost`, `avg_gas_cost`, `avg_other_fuel_cost`
+
+---
+
+### 2026-03-30 — Script 07: methodology comparison document
+
+**Scripts:** `R/07_methodology_comparison.R`
+
+**What was done:** Generated a narrative methodology comparison document (Markdown) and a state-level numeric comparison table (CSV) contrasting DOE's official LEAD methodology with EEP's PUMS Direct Update approach.
+
+**How it works:** Searches for the most recent validation report CSV in the `outputs/` directory, reads it, computes summary statistics (median changes, count of states with >20% divergence), then writes the comparison document using `glue::glue()` interpolation. If no validation report exists, writes the document with "N/A" placeholders — graceful degradation.
+
+**Outputs generated:**
+- `outputs/07_methodology_comparison.md` — narrative methodology comparison
+- `outputs/30-03-2026-method-comparison-table.csv` — state-level numeric comparison table
+
+**Note:** Script 07 was first run before the EIA 861 calibration step was applied. The comparison document initially embedded Phase 0 pre-calibration numbers (+39.3% electricity divergence, 50 states). Re-run after calibration on 2026-03-30 to refresh.
+
+**Post-calibration methodology comparison results:**
+- Average income: -43.0% median change (unchanged — calibration doesn't touch income)
+- Average electricity cost: **+2.6% median change, 6 states >20% divergence** (vs. +39.3% / 50 states pre-calibration)
+- Average gas cost: +84.1% median change, 49 states >20% divergence (unchanged — no gas calibration)
+- The electricity result confirms EIA 861 calibration has closed the PUMS self-reporting bias gap. Residual +2.6% reflects real electricity cost increases 2022→2024, not methodology artifact.
 
 ---
 
