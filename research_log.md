@@ -61,14 +61,43 @@ Tables collected at tract level for all 52 states/territories via `acs_collector
 **Spot-check (MI B25040):** 10 variables (B25040_001–_010) present, 30,170 rows (10 × 3,017 tracts). ✓
 **Spot-check (MI C17002):** 8 variables (C17002_001–_008) present, 24,136 rows. ✓
 
-### 1.3 PUMA-to-Tract Crosswalk (2020 vintage)
+### 1.3 ACS Block Group B25001 (2024, 5-year, with geometry)
+
+**Status:** Collected 2026-03-30 via script `03a_collect_cbg_households.R`.
+
+- **Variable:** B25001_001 — Total Housing Units
+- **Geography:** Census block group (all 52 states/territories)
+- **Format:** GeoPackage (`.gpkg`) with MULTIPOLYGON geometry, NAD83 CRS
+- **Files:** 52 `.gpkg` files in `../../../Data/us_census/acs/2024/block group/` (note: directory has a space — the ACS collector uses the geography name verbatim as the directory name)
+- **File naming:** `B25001_[state_abbr_lowercase].gpkg` (e.g., `B25001_mi.gpkg`)
+- **Schema (long format):** `GEOID` (12-digit block group GEOID, character), `NAME`, `variable` ("B25001_001"), `estimate` (housing units), `moe`, `geom` (geometry)
+- **Use:** Denominator for area-weighted household allocation in script 03b — splits CBG households proportionally across utility territory fragments
+
+**Key discovery:** The ACS collector stores data in long/tidy format, not wide format. The housing unit count is in the `estimate` column, not a column named `b25001_001`. Script 03b needed to filter `variable == "B25001_001"` and rename `estimate` → `cbg_housing_units`.
+
+### 1.4 PUDL Utility Service Territory (v2025.12.1)
+
+**Status:** Downloaded 2026-03-30 via AWS CLI.
+
+- **Source:** Catalyst Cooperative PUDL project — `s3://pudl.catalyst.coop/v2025.12.1/`
+- **File:** `out_eia861__yearly_utility_service_territory.parquet` (2.2 MB)
+- **Location:** `../../../Data/pudl/out_eia861__yearly_utility_service_territory.parquet`
+- **Schema:** `county_id_fips` (5-digit string), `county_name_census`, `population`, `area_km2`, `report_date` (date, year-level), `utility_id_eia` (integer), `state`, `county`, `state_id_fips`
+- **Coverage:** All EIA 861 reporting utilities from 2001–2024
+- **Use:** Layer 2 county fill in script 03b — provides county-level territory mappings for utilities absent from HIFLD polygons
+
+**Key discovery (download):** `download.file()` with the S3 path-style URL (`https://s3.amazonaws.com/pudl.catalyst.coop/...`) redirected and wrote a 483-byte error response instead of the real file. Fixed by using `aws s3 cp` via `system2()`. Script updated to use the AWS CLI path permanently.
+
+**Key discovery (schema):** The parquet has only `report_date` (not `year`). Original filter used `case_when()` inside `dplyr::filter()` with a fallback `year == 2024` branch — this crashed because `year` doesn't exist as a column. Fixed to `as.integer(format(as.Date(report_date), "%Y")) == 2024` directly.
+
+### 1.5 PUMA-to-Tract Crosswalk (2020 vintage)
 
 _Placeholder — not yet downloaded._
 
 - Target file: `../../../Data/us_census/geo/crosswalks/tab20_puma520_tract20_natl.txt`
 - Source: Census geographic relationships files (2020 geography)
 
-### 1.4 DOE LEAD 2022
+### 1.6 DOE LEAD 2022
 
 **Status:** Present and validated (52 state files).
 
@@ -236,6 +265,124 @@ _Note: Pipeline has not yet been run. Sample size table will be populated on fir
 **Other fuel (-41%):** Plausible. Heating oil and propane prices peaked in 2022 and declined significantly by 2024. Negative change correctly captures this.
 
 **Go/no-go:** Phase 0 accepted with the income limitation pre-documented. Income underestimate is the single most important fix for Phase 1.
+
+---
+
+### 2026-03-30 — EIA 861 calibration: design decision (promoted from v2 backlog)
+
+**Scripts:** `R/03a_collect_cbg_households.R`, `R/03b_build_utility_tract_crosswalk.R`, `R/04a_calibrate_electricity.R` (all new)
+
+**What was done:** Phase 0 validation showed a +39% median electricity cost divergence nationally (EEP vs. DOE LEAD 2022). This is primarily a methodology difference — DOE calibrates PUMS self-reports against EIA Form 861 utility billing data; Phase 0 did not. Promoted EIA 861 calibration from "deferred to v2" to immediate priority.
+
+**Why it matters:**
+- The +39% divergence is systematic across all 52 states — it is not a real cost increase, it is an artifact of PUMS overreporting vs. utility billing records.
+- Gas cost (+84%) and other fuel (-41%) changes are methodologically clean — there is no equivalent of EIA 861 for those fuels, so PUMS is the best available source and the changes are real.
+- Without calibration, any energy burden analysis using EEP LEAD 2024 would substantially overstate electricity burden relative to DOE LEAD, undermining comparability.
+
+**Approach chosen (PUMS Direct with CBG spatial crosswalk):**
+1. Download ACS 2024 B25001 (housing units) at block group level with geometry
+2. Spatially intersect CBGs with utility territory polygons; area-weighted allocation of households to utilities
+3. Aggregate to tract level (utility share = fraction of tract households in each utility territory)
+4. Compute tract-level EIA avg annual bill = Σ(utility_share × EIA_utility_avg_bill)
+5. Calibration ratio = EIA_tract_cost / PUMS_tract_cost; apply with guardrails [0.3, 3.0]
+
+**Three-layer territory strategy:**
+- Layer 1 (HIFLD): Sub-county utility polygon shapefiles from ORNL/DOE — covers 1,204 utilities matched to EIA 2024
+- Layer 2 (PUDL county fill): Pre-validated utility-to-county mappings from Catalyst Cooperative PUDL v2025.12.1 — covers 3 additional gap utilities (29 non-HIFLD non-RPM utilities identified; only 3 had PUDL matches in 2024 data)
+- Layer 3 (state fallback): Revenue-weighted state average for remaining tracts — 451 tracts (0.5%)
+
+**RPM handling:** 200 Retail Power Marketers excluded from polygon matching — they serve within existing utility territories and their customers are already captured by hosting utility polygons.
+
+---
+
+### 2026-03-30 — Script 03a: CBG household collection
+
+**Scripts:** `R/03a_collect_cbg_households.R`
+
+**What was done:** Collected ACS 2024 5-year B25001 (Total Housing Units) at census block group level with geometry for all 52 states. Used existing `acs_collector.R` from eep-pipeline-core.
+
+**Result:** 52 `.gpkg` files successfully collected. No errors reported.
+
+**Bugs discovered (during 03b development):**
+- ACS collector creates the directory as `"block group"` (with space), not `"block_group"`. Script 03b initially hardcoded `block_group` — fixed to `"block group"`.
+- Files are named with lowercase state abbreviations (`B25001_mi.gpkg`) — 03b initially looked for uppercase (`B25001_MI.gpkg`). Fixed to `tolower()`.
+- Data is in long/tidy format: housing units are in the `estimate` column, not a wide column named after the variable code. Fixed `rename()` to use `estimate` instead of `b25001_001`.
+
+---
+
+### 2026-03-30 — Script 03b: utility-to-tract crosswalk construction
+
+**Scripts:** `R/03b_build_utility_tract_crosswalk.R`
+
+**What was done:** Built national utility-to-census-tract crosswalk via CBG spatial intersection.
+
+**Bugs fixed during development:**
+1. **Helper functions defined after call site:** `.build_layer2_from_pudl()` and `.build_layer2_from_eia_local()` were defined after the code that called them. R evaluates scripts top-to-bottom; functions must be defined before use. Moved both to the top of the script.
+2. **Corrupt PUDL download:** `download.file()` with path-style S3 URL wrote a 483-byte HTML error response instead of the 2.2 MB parquet. Switched to `system2("aws", c("s3", "cp", ..., "--no-sign-request"))`.
+3. **PUDL schema:** Filter used `case_when()` with a fallback `year == 2024` arm — `year` column doesn't exist in PUDL table (only `report_date`). Simplified to direct `format(as.Date(report_date), "%Y") == "2024"` filter.
+4. **`st_area(geometry)` column name error:** CBG geometry column is named `geom` (not `geometry`). Using `st_area(geometry)` inside `mutate()` failed. Fixed by assigning area directly: `cbg$cbg_area <- as.numeric(st_area(cbg))`. Same fix for fragment areas after `st_intersection()`.
+5. **TopologyException on `st_intersection()`:** HIFLD polygons contain invalid geometries (self-intersections, ring errors) that cause GEOS topology exceptions on 38 states. Fixed by adding `st_make_valid()` to the HIFLD load pipeline and per-state CBG validation before intersection.
+
+**Final results (2026-03-30 run):**
+
+| Metric | Value |
+|--------|-------|
+| Total unique tracts | 84,306 |
+| Layer 1 HIFLD coverage | 98.7% (83,208 tracts) |
+| Layer 2 county fill coverage | 3.7% (3,088 tracts) |
+| Layer 3 state fallback | 0.5% (451 tracts) |
+| Total crosswalk rows | 155,598 |
+| States with errors | 0 |
+
+**State-level fallback distribution:** Highest fallback rates in AK (5.1%), WY (5.7%), SD (2.5%) — rural/frontier states with utility coverage gaps. FL (2.6%) and TX (2.1%) have larger absolute fallback counts (134 and 146 tracts) due to coastal/boundary edge effects.
+
+**Output:** `../../../Cleaned_Data/doe/lead_eep_2024/utility_tract_crosswalk.csv`
+
+---
+
+### 2026-03-30 — Script 04a: EIA 861 electricity calibration
+
+**Scripts:** `R/04a_calibrate_electricity.R`
+
+**What was done:** Applied EIA 861 calibration ratios to all 52 state LEAD output files. Overwrites `avg_electricity_cost` and `elep_x_units` in place; preserves pre-calibration values in `*_uncalibrated` columns.
+
+**Bugs fixed:**
+1. **State filter variable/column name clash:** The loop variable `state_abbr` shared a name with the column `state_abbr` in `state_avg_bills_weighted` (after renaming). Inside `dplyr::filter()`, the column shadow masked the loop variable. Fixed by keeping the column named `state` (not renaming it) and filtering `state == toupper(state_abbr)`.
+2. **`tract_geoid` type mismatch on join:** `read.csv()` reads leading-zero numeric strings (e.g., "01001020100") as integer, dropping leading zeros. The LEAD files build `tract_geoid` via `sprintf("%011.0f", fip)` which produces character. Join failed due to type incompatibility. Fixed by adding `colClasses = c(tract_geoid = "character")` to the crosswalk `read.csv()` call.
+
+**Calibration results (2026-03-30 run):**
+
+| Metric | Value |
+|--------|-------|
+| Tracts calibrated (polygon) | 83,854 |
+| Tracts calibrated (state fallback) | 1,528 |
+| Calibration ratio — Min | 0.300 (guardrail floor) |
+| Calibration ratio — P10 | 0.602 |
+| Calibration ratio — Median (national) | ~0.73 |
+| Calibration ratio — P90 | 1.208 |
+| Calibration ratio — Max | 3.000 (guardrail ceiling) |
+
+**State-level median ratios (selected):**
+- Most states: 0.60–0.87 (PUMS overstates relative to EIA by 15–40%)
+- CO: 0.572 — largest downward adjustment; EIA-reported bills significantly lower than PUMS self-reports
+- MA: 1.673 — upward adjustment; EIA bills notably higher than PUMS self-reports (high electricity rates in New England)
+- OH: 1.405 — upward adjustment
+- CA: 1.030 — near-neutral; PUMS and EIA closely aligned
+
+**Interpretation of ratio distribution:**
+- Center ~0.73 (P50) confirms Phase 0 finding that PUMS systematically overstates electricity costs vs. utility billing data by ~27% nationally.
+- States with ratios >1.0 (MA, OH, RI, CA) are where EIA bills are actually *higher* than PUMS self-reports — possibly reflecting PUMS underreporting in high-cost markets, or time-of-survey timing effects.
+- Ratios at the 0.3 floor and 3.0 ceiling are small in number and concentrated in unusual utility structures (e.g., resort areas, municipal utilities with atypical rate structures).
+
+**Pre/post divergence vs. DOE LEAD 2022:**
+- Pre-calibration national median electricity divergence: +39.3% (Phase 0 result)
+- Post-calibration divergence: to be measured in next script 06 run
+- Expected residual: +5–15% (reflecting real 2022→2024 electricity price increases, not PUMS overreporting artifact)
+
+**What the calibration does NOT fix:**
+- Income underestimate (-43%): caused by FPL 200%+ bracket truncation — separate fix planned for Phase 1B
+- Within-state spatial variation: PUMA-level allocation — separate fix planned for Phase 1B
+- Gas/other fuel calibration: no equivalent of EIA 861 for these fuels; PUMS remains best source
 
 ---
 

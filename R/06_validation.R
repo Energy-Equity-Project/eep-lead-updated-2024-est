@@ -3,26 +3,31 @@
 # Validates EEP LEAD 2024 estimates against:
 #   1. 2022 DOE LEAD baseline (directional consistency)
 #   2. ACS 2024 published state-level estimates (aggregate benchmarks)
+#   3. EIA 861 calibration diagnostics (added after 04a_calibrate_electricity.R)
 #
 # Spot-check states: Michigan, Georgia, Kentucky, Colorado
 #
 # Input:
 #   ../../../Cleaned_Data/doe/lead_eep_2024/[state]-census_tract-lead-2024.csv
 #   ../../../Cleaned_Data/doe/lead/[state]-census_tract-lead-2022.csv
+#   ../../../Cleaned_Data/eia/861/14-02-2026-eia-861-sales.csv (calibration check)
 #
 # Output:
-#   outputs/06_validation_report.csv   — state-level comparison table
-#   plots/06_state_change_scatter.png  — scatter: 2022 vs. 2024 avg costs
-#   plots/06_pct_change_maps.png       — maps of % change by state
+#   outputs/06_validation_report.csv         — state-level comparison table
+#   outputs/06_calibration_diagnostics.csv   — calibration ratio stats by state
+#   plots/06_state_change_scatter.png        — scatter: 2022 vs. 2024 avg costs
+#   plots/06_pct_change_maps.png             — maps of % change by state
+#   plots/06_calibration_ratio_histogram.png — distribution of calibration ratios
 
 library(tidyverse)
 library(janitor)
 
 # --- Paths ---
-lead_2024_dir <- "../../../Cleaned_Data/doe/lead_eep_2024"
-lead_2022_dir <- "../../../Cleaned_Data/doe/lead"
-output_dir    <- "outputs"
-plots_dir     <- "plots"
+lead_2024_dir  <- "../../../Cleaned_Data/doe/lead_eep_2024"
+lead_2022_dir  <- "../../../Cleaned_Data/doe/lead"
+eia_sales_path <- "../../../Cleaned_Data/eia/861/14-02-2026-eia-861-sales.csv"
+output_dir     <- "outputs"
+plots_dir      <- "plots"
 
 dir.create(output_dir, showWarnings = FALSE)
 dir.create(plots_dir,  showWarnings = FALSE)
@@ -188,3 +193,187 @@ if (nrow(comparison) > 0 && require("ggplot2", quietly = TRUE)) {
 }
 
 cat("\nValidation complete.\n")
+
+# ============================================================
+# CALIBRATION DIAGNOSTICS (runs if 04a has been applied)
+# ============================================================
+
+# Check whether calibration columns are present in at least one state file
+sample_file <- file.path(lead_2024_dir, "mi-census_tract-lead-2024.csv")
+has_calibration <- FALSE
+
+if (file.exists(sample_file)) {
+  sample_cols <- names(read.csv(sample_file, nrows = 1))
+  has_calibration <- "calibration_ratio" %in% sample_cols
+}
+
+if (!has_calibration) {
+  cat("\n[Calibration diagnostics skipped — run 04a_calibrate_electricity.R first]\n")
+} else {
+  cat("\n=== EIA 861 Calibration Diagnostics ===\n")
+
+  # --- Load calibration ratio stats by state ---
+  calib_stats <- map_dfr(states, function(state) {
+    f <- file.path(lead_2024_dir, paste0(state, "-census_tract-lead-2024.csv"))
+    if (!file.exists(f)) return(NULL)
+
+    d <- read.csv(f, stringsAsFactors = FALSE) %>%
+      as_tibble() %>%
+      clean_names()
+
+    if (!"calibration_ratio" %in% names(d)) return(NULL)
+
+    tibble(
+      state                          = state,
+      n_tracts                       = nrow(d),
+      n_polygon_calibrated           = sum(d$calibration_source %in%
+                                           c("hifld", "county_fill", "polygon"),
+                                           na.rm = TRUE),
+      n_state_fallback               = sum(d$calibration_source == "state_fallback",
+                                           na.rm = TRUE),
+      pct_polygon_calibrated         = round(100 * n_polygon_calibrated / n_tracts, 1),
+      median_ratio                   = median(d$calibration_ratio, na.rm = TRUE),
+      p10_ratio                      = quantile(d$calibration_ratio, 0.10, na.rm = TRUE),
+      p90_ratio                      = quantile(d$calibration_ratio, 0.90, na.rm = TRUE),
+      # Pre/post divergence vs DOE 2022 (requires uncalibrated columns)
+      avg_elec_uncalibrated          = if ("avg_electricity_cost_uncalibrated" %in% names(d))
+                                         mean(d$avg_electricity_cost_uncalibrated, na.rm = TRUE)
+                                       else NA_real_,
+      avg_elec_calibrated            = mean(d$avg_electricity_cost, na.rm = TRUE)
+    )
+  })
+
+  # National calibration summary
+  cat(sprintf(
+    "\nNational polygon coverage: %.1f%% of tracts (median across states)\n",
+    median(calib_stats$pct_polygon_calibrated, na.rm = TRUE)
+  ))
+  cat(sprintf(
+    "National median calibration ratio: %.3f\n",
+    median(calib_stats$median_ratio, na.rm = TRUE)
+  ))
+
+  # Layer coverage breakdown (from crosswalk file)
+  crosswalk_path <- file.path(lead_2024_dir, "utility_tract_crosswalk.csv")
+  if (file.exists(crosswalk_path)) {
+    cw <- read.csv(crosswalk_path, stringsAsFactors = FALSE) %>%
+      as_tibble() %>%
+      distinct(tract_geoid, territory_source)
+
+    n_total   <- nrow(cw)
+    layer_cts <- cw %>%
+      count(territory_source) %>%
+      mutate(pct = round(100 * n / n_total, 1))
+
+    cat("\nCrosswalk layer coverage:\n")
+    print(layer_cts, n = Inf)
+  }
+
+  # Write calibration diagnostics CSV
+  calib_file <- file.path(
+    output_dir,
+    paste0(format(Sys.Date(), "%d-%m-%Y"), "-calibration-diagnostics.csv")
+  )
+  write.csv(calib_stats, calib_file, row.names = FALSE)
+  cat(sprintf("\nCalibration diagnostics written to: %s\n", calib_file))
+
+  # --- EIA revenue aggregate check ---
+  # Compare sum(calibrated_cost * units) against EIA state revenue
+  eia_sales <- read.csv(eia_sales_path, stringsAsFactors = FALSE) %>%
+    as_tibble() %>%
+    clean_names() %>%
+    filter(year == 2024,
+           !is.na(residential_revenue_usd), residential_revenue_usd > 0) %>%
+    group_by(state) %>%
+    summarise(eia_total_revenue = sum(residential_revenue_usd), .groups = "drop")
+
+  revenue_check <- map_dfr(states, function(state) {
+    f <- file.path(lead_2024_dir, paste0(state, "-census_tract-lead-2024.csv"))
+    if (!file.exists(f)) return(NULL)
+
+    d <- read.csv(f, stringsAsFactors = FALSE) %>%
+      as_tibble() %>%
+      clean_names()
+
+    if (!"elep_x_units" %in% names(d)) return(NULL)
+
+    tibble(
+      state            = state,
+      eep_total_revenue = sum(d$elep_x_units, na.rm = TRUE)
+    )
+  }) %>%
+    left_join(eia_sales, by = c("state" = "state")) %>%
+    mutate(
+      revenue_ratio = eep_total_revenue / eia_total_revenue,
+      pct_diff      = round(100 * (eep_total_revenue - eia_total_revenue) /
+                              eia_total_revenue, 1)
+    )
+
+  cat("\n=== State Revenue Aggregate Check (EEP vs. EIA 861) ===\n")
+  cat(sprintf("Median EEP/EIA revenue ratio: %.3f\n",
+              median(revenue_check$revenue_ratio, na.rm = TRUE)))
+  cat(sprintf("States within ±10%% of EIA revenue: %d / %d\n",
+              sum(abs(revenue_check$pct_diff) <= 10, na.rm = TRUE),
+              sum(!is.na(revenue_check$pct_diff))))
+
+  # --- Calibration ratio histogram ---
+  if (require("ggplot2", quietly = TRUE)) {
+    all_ratios <- map_dfr(states, function(state) {
+      f <- file.path(lead_2024_dir, paste0(state, "-census_tract-lead-2024.csv"))
+      if (!file.exists(f)) return(NULL)
+      d <- read.csv(f, stringsAsFactors = FALSE) %>%
+        as_tibble() %>%
+        clean_names()
+      if (!"calibration_ratio" %in% names(d)) return(NULL)
+      tibble(state = state, ratio = d$calibration_ratio)
+    })
+
+    if (nrow(all_ratios) > 0) {
+      p_hist <- all_ratios %>%
+        filter(!is.na(ratio)) %>%
+        ggplot(aes(x = ratio)) +
+        geom_histogram(bins = 80, fill = "#2166ac", color = "white", linewidth = 0.2) +
+        geom_vline(xintercept = 1.0, linetype = "dashed", color = "gray40") +
+        scale_x_continuous(limits = c(0, 3), breaks = seq(0, 3, 0.5)) +
+        labs(
+          title    = "EIA 861 Calibration Ratio Distribution",
+          subtitle = "Ratio = EIA avg annual bill / PUMS avg electricity cost (by tract)",
+          x        = "Calibration Ratio",
+          y        = "Number of tracts",
+          caption  = "Dashed line = ratio of 1.0 (no adjustment). Guardrails: [0.3, 3.0]."
+        ) +
+        theme_minimal(base_size = 11)
+
+      ggsave(file.path(plots_dir, "06_calibration_ratio_histogram.png"),
+             p_hist, width = 8, height = 5, dpi = 150)
+      cat("Calibration ratio histogram saved to plots/\n")
+    }
+  }
+
+  # --- Spotlight state: MI tract 26001000100 side-by-side ---
+  mi_file <- file.path(lead_2024_dir, "mi-census_tract-lead-2024.csv")
+  if (file.exists(mi_file)) {
+    mi <- read.csv(mi_file, stringsAsFactors = FALSE) %>%
+      as_tibble() %>%
+      clean_names() %>%
+      filter(sprintf("%011.0f", fip) == "26001000100")
+
+    if (nrow(mi) > 0) {
+      cat("\n=== Spotlight: MI tract 26001000100 ===\n")
+      if ("avg_electricity_cost_uncalibrated" %in% names(mi)) {
+        cat(sprintf("  Uncalibrated avg electricity cost: $%.2f\n",
+                    mi$avg_electricity_cost_uncalibrated[1]))
+      }
+      cat(sprintf("  Calibrated avg electricity cost:   $%.2f\n",
+                  mi$avg_electricity_cost[1]))
+      if ("calibration_ratio" %in% names(mi)) {
+        cat(sprintf("  Calibration ratio:                  %.3f\n",
+                    mi$calibration_ratio[1]))
+      }
+      if ("calibration_source" %in% names(mi)) {
+        cat(sprintf("  Calibration source:                 %s\n",
+                    mi$calibration_source[1]))
+      }
+    }
+  }
+}

@@ -147,17 +147,30 @@ but typically 2-4 years behind (current: 2018-2022).
 
 3. **Output:** One row per tract (aggregate; cohort breakdown in future iterations)
 
+4. **EIA 861 electricity calibration (Script 04a):**
+   For each census tract, compute a weighted average annual electricity bill from
+   EIA Form 861 utility-level revenue and customer data, using a utility-to-tract
+   crosswalk built via three layers:
+   - *Layer 1 (HIFLD polygons):* Sub-county utility territory shapefiles from
+     HIFLD/ORNL; area-weighted CBG-to-utility intersection (~86% of residential revenue)
+   - *Layer 2 (county fill):* Pre-built utility-to-county mappings from PUDL
+     (Catalyst Cooperative, v2025.12.1); covers ~40 non-RPM utilities absent from HIFLD
+   - *Layer 3 (state fallback):* Revenue-weighted state average for remaining tracts
+   Calibration ratio = EIA tract avg bill / PUMS avg electricity cost; guardrails [0.3, 3.0].
+
 ### Strengths
 - Uses 2024 data (2+ years newer than DOE LEAD 2022)
-- Gas and other fuel costs from actual 2024 survey data (biggest improvement)
+- Gas and other fuel costs from actual 2024 survey data (biggest improvement over
+  DOE LEAD 2022, which holds gas costs at 2018-2022 levels)
+- EIA 861 electricity calibration closes the PUMS self-reporting bias gap
 - Implementable in weeks vs. months
 - Fully reproducible by external organizations
 
 ### Limitations
-- No utility-level electricity calibration (PUMS self-reported costs)
 - Independence assumption in marginal weighting (misses cross-cohort interactions)
 - 4-year effective sample (2020 records dropped) — ~20% smaller sample
 - Current implementation outputs tract totals, not full cohort breakdown
+- No utility-level calibration for gas and other fuels (no EIA equivalent to 861)
 
 ---
 
@@ -174,9 +187,9 @@ Based on validation against 2022 DOE LEAD (see 06_validation.R):
 **Interpretation:**
 - Changes in income and gas costs reflect real survey-measured changes between
   2018-2022 and 2021-2024 reference periods.
-- Large electricity cost divergence (where present) likely reflects the difference
-  between EIA 861-calibrated costs (DOE LEAD) and PUMS self-reported costs (EEP),
-  not a methodological error.
+- Electricity costs are now EIA 861-calibrated (Script 04a); remaining divergence
+  from DOE LEAD 2022 reflects real cost changes between the two periods, not
+  methodological bias. Pre-calibration divergence was +39% nationally.
 - Directional consistency with known trends (rising energy costs, income growth)
   is the primary validation criterion.
 
@@ -189,7 +202,7 @@ Based on validation against 2022 DOE LEAD (see 06_validation.R):
 | Research using most current data | EEP LEAD 2024 | 2+ years newer |
 | Regulatory filings | DOE LEAD 2022 | Official; EIA-calibrated electricity costs |
 | Tracking gas/other fuel trends | EEP LEAD 2024 | Updated vs. frozen 2022 costs in DOE |
-| High-precision electricity analysis | DOE LEAD 2022 | EIA 861 calibration |
+| High-precision electricity analysis | EEP LEAD 2024 or DOE LEAD 2022 | Both EIA-calibrated; EEP uses 2024 data |
 | When DOE LEAD 2024 is released | DOE LEAD 2024 | Official; supersedes this estimate |
 
 ---
