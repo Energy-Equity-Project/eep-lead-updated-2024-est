@@ -198,9 +198,24 @@ for (state_abbr in states) {
   }
 
   tryCatch({
-    lead <- read.csv(lead_file, stringsAsFactors = FALSE) %>%
+    lead_raw <- read.csv(lead_file, stringsAsFactors = FALSE) %>%
       as_tibble() %>%
       clean_names()
+
+    # If previously calibrated, restore uncalibrated electricity values first
+    # so re-runs don't compound the calibration
+    if ("avg_electricity_cost_uncalibrated" %in% names(lead_raw)) {
+      lead_raw <- lead_raw %>%
+        mutate(
+          avg_electricity_cost = avg_electricity_cost_uncalibrated,
+          elep_x_units         = elep_x_units_uncalibrated
+        )
+    }
+
+    lead <- lead_raw %>%
+      # Drop any existing calibration columns so join/mutate don't produce conflicts
+      select(-any_of(c("eia_avg_cost", "calibration_source", "calibration_ratio",
+                        "avg_electricity_cost_uncalibrated", "elep_x_units_uncalibrated")))
 
     # Build tract GEOID from numeric fip column (pad to 11 digits)
     lead <- lead %>%
@@ -229,22 +244,39 @@ for (state_abbr in states) {
         )
       )
 
-    # Compute calibration ratio
+    # Compute calibration ratio using tract-level weighted average electricity cost.
+    # With cohort-level output (multiple rows per tract), avg_electricity_cost varies
+    # by cohort. The EIA target (eia_avg_cost) is a tract aggregate, so the ratio
+    # must be computed against the tract-level weighted average — not per-cohort cost.
+    # The same ratio is then applied uniformly to all cohort rows within a tract.
+    tract_weighted_avg <- lead %>%
+      group_by(tract_geoid) %>%
+      summarise(
+        tract_avg_elec = case_when(
+          sum(units, na.rm = TRUE) > 0 ~
+            sum(units * avg_electricity_cost, na.rm = TRUE) / sum(units, na.rm = TRUE),
+          TRUE ~ mean(avg_electricity_cost, na.rm = TRUE)
+        ),
+        .groups = "drop"
+      )
+
     lead <- lead %>%
+      left_join(tract_weighted_avg, by = "tract_geoid") %>%
       mutate(
         calibration_ratio_raw = case_when(
-          is.na(eia_avg_cost)              ~ NA_real_,
-          avg_electricity_cost <= 0        ~ NA_real_,
-          TRUE                             ~ eia_avg_cost / avg_electricity_cost
+          is.na(eia_avg_cost)    ~ NA_real_,
+          tract_avg_elec <= 0   ~ NA_real_,
+          TRUE                  ~ eia_avg_cost / tract_avg_elec
         ),
         # Apply guardrails
         calibration_ratio = case_when(
-          is.na(calibration_ratio_raw)     ~ NA_real_,
+          is.na(calibration_ratio_raw)      ~ NA_real_,
           calibration_ratio_raw < RATIO_MIN ~ RATIO_MIN,
           calibration_ratio_raw > RATIO_MAX ~ RATIO_MAX,
-          TRUE                             ~ calibration_ratio_raw
+          TRUE                              ~ calibration_ratio_raw
         )
-      )
+      ) %>%
+      select(-tract_avg_elec)
 
     # Preserve uncalibrated columns
     lead <- lead %>%
@@ -266,17 +298,19 @@ for (state_abbr in states) {
         )
       )
 
-    # Drop helper column
+    # Track stats — collect before dropping tract_geoid (count distinct tracts, not cohort rows)
+    tract_stats  <- lead %>%
+      distinct(tract_geoid, calibration_source, calibration_ratio)
+
+    # Drop helper columns
     lead <- lead %>%
       select(-tract_geoid, -calibration_ratio_raw)
 
     # Write back (overwrite in place)
     write.csv(lead, lead_file, row.names = FALSE)
-
-    # Track stats
-    n_poly       <- sum(lead$calibration_source %in% c("hifld", "county_fill", "polygon"), na.rm = TRUE)
-    n_fall       <- sum(lead$calibration_source == "state_fallback", na.rm = TRUE)
-    ratios_state <- lead$calibration_ratio[!is.na(lead$calibration_ratio)]
+    n_poly       <- sum(tract_stats$calibration_source %in% c("hifld", "county_fill", "polygon"), na.rm = TRUE)
+    n_fall       <- sum(tract_stats$calibration_source == "state_fallback", na.rm = TRUE)
+    ratios_state <- tract_stats$calibration_ratio[!is.na(tract_stats$calibration_ratio)]
 
     n_calibrated <- n_calibrated + n_poly
     n_fallback   <- n_fallback + n_fall
@@ -285,7 +319,7 @@ for (state_abbr in states) {
     cat(sprintf(
       "  [%s] %d tracts | polygon: %d, fallback: %d | median ratio: %.3f\n",
       toupper(state_abbr),
-      nrow(lead),
+      nrow(tract_stats),
       n_poly,
       n_fall,
       if (length(ratios_state) > 0) median(ratios_state) else NA

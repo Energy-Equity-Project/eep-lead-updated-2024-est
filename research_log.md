@@ -577,3 +577,128 @@ Fix applied: added `mutate(state = tolower(state))` to the EIA loading pipeline 
 5. **2010 vs. 2020 tract boundaries:** DOE LEAD 2022 uses 2010-vintage census tracts. EEP LEAD 2024 uses 2020-vintage tracts. Direct tract-level comparison in script 06 will produce apparent "gaps" that are actually boundary changes, not data gaps. Need to document this clearly in validation report.
 
 6. ~~**EIA 861 revenue aggregate check returning 0/0**~~ **RESOLVED (2026-03-30).** Root cause was a state abbreviation case mismatch, not a year column issue. The EIA 861 CSV stores `state` in UPPERCASE; the script's `states` vector uses lowercase. The `left_join()` found zero matches. Fixed by adding `mutate(state = tolower(state))` to the EIA loading pipeline in script 06. The year column is integer and 2024 data is present (2,464 rows, max year 2024). Protective note added to `Cleaned_Data/eia/861/CLEANED.md`.
+
+---
+
+### 3.3 Planned Validation & Diagnostics Work (Block B — after Phase 1 pipeline rewrite)
+
+Recorded 2026-03-31. To be implemented after scripts 04+05 are rewritten with PUMA crosswalk, FPL split, and cohort-level output.
+
+#### B1: New script `R/06a_geographic_diagnostics.R`
+
+Separate from 06 (data quality audit vs. directional validation). Five diagnostics:
+
+1. **Tract coverage comparison:** Compare EEP 2024 vs DOE 2022 tract GEOIDs by state. Note: 2010-vintage (DOE) vs 2020-vintage (EEP) tracts mean mismatches are expected from boundary changes, not data gaps. Output: `outputs/dd-mm-yyyy-tract-coverage-comparison.csv`
+2. **Within-state CV analysis:** CV of avg_electricity_cost across tracts per state. Flag if EEP CV < 0.5 × DOE CV. Key metric: confirm PUMA-level allocation restores variation vs Phase 0 baseline (MI CV = 0.204). Plot: DOE CV vs EEP CV scatter. Output: `outputs/dd-mm-yyyy-within-state-cv-comparison.csv`
+3. **NA/zero audit:** Count tracts with NA/zero per cost variable per state. Flag states >10% missing. Output: `outputs/dd-mm-yyyy-na-zero-audit.csv`
+4. **Puerto Rico validation:** Tract count, PUMS sample size, gas cost NA rate, DOE 2022 comparison.
+5. **2020 survey year drop impact:** Per-PUMA fraction of 2020 records. Flag PUMAs where >40% of records are from 2020 (largest sample loss) or <30 remaining records after drop. Output: `outputs/dd-mm-yyyy-puma-sample-impact.csv`
+
+#### B2: Enhancements to `R/06_validation.R`
+
+Add to existing script after current state-level comparison and calibration diagnostics:
+
+1. **Energy burden comparison:** burden = (elec + gas + other fuel) / income per tract. Distribution comparison DOE 2022 vs EEP 2024. State-level median burden table. Plot: burden distribution overlay for spotlight states (MI, GA, KY, CO).
+2. **Tract-level distribution comparisons (spotlight states):** Correlation of tract-level electricity costs for matched GEOIDs. Side-by-side density plots. Quantile comparison table (p10/p25/p50/p75/p90).
+3. **Geographic concentration of large changes:** Per-tract % change in electricity cost (matched tracts only). County-level aggregation of average changes. Output: `outputs/dd-mm-yyyy-county-change-concentration.csv`
+4. **Additional plots:** Gas cost scatter (same format as electricity scatter), energy burden distribution histogram (DOE 2022 vs EEP 2024 overlay), tract-level correlation plot for spotlight states.
+5. **EIA Natural Gas Residential Price cross-check:** Pull publicly available state-level gas price trends 2020-2024 to validate +84% gas divergence is real. Addresses reviewer critique #4.
+
+#### B3: Enhancements to `R/07_methodology_comparison.R`
+
+Add three new sections to the methodology document:
+
+1. **Independence assumption quantification:** Compare PUMA-level actual joint distribution vs. independence-implied distribution. Compute error metric (e.g., RMSE of cell-level unit counts). This is feasible because PUMS gives the real joint at PUMA level — error is only in the PUMA-to-tract allocation step.
+2. **2020 record drop analysis:** Effective sample size reduction by state and PUMA. Reference 06a diagnostic #5 results. Discuss implications for small PUMAs.
+3. **Tract boundary vintage differences:** Explain 2010 vs 2020 tract boundary changes and implications for DOE LEAD comparison. Note that state-level aggregates are unaffected. Recommend 2010→2020 tract crosswalk for future apples-to-apples tract-level validation (deferred to v2).
+
+#### Reviewer Critique Defenses (reference for documentation)
+
+Nine potential critiques identified 2026-03-31, with severity and defense strategies:
+
+| # | Critique | Severity | Defense |
+|---|----------|----------|---------|
+| 1 | Income estimates systematically wrong (-43%) | HIGH | Fixed by FPL 200%+/400%+ split (Block A) |
+| 2 | No within-tract demographic detail | MED-HIGH | Fixed by cohort-level output (Block A) |
+| 3 | Same base energy costs across all tracts in state | MED-HIGH | Fixed by PUMA crosswalk (Block A) |
+| 4 | Gas cost changes +84-332% implausible | MED | Real signal: 2022-23 gas price spike in PUMS reference period. Cross-check with EIA gas prices (B2). |
+| 5 | 20% sample loss from 2020 drop | LOW-MED | Necessary for PUMA boundary consistency. Quantify in 06a (B1). |
+| 6 | Independence assumption bias | MED | First-order approximation; quantify in 07 (B3). |
+| 7 | Can't compare 2010 vs 2020 tract boundaries | LOW-MED | State-level unaffected; document in 07 (B3). |
+| 8 | No gas/fuel calibration | LOW-MED | No EIA equivalent exists; DOE also doesn't calibrate gas. |
+| 9 | AK/HI/PR wrong poverty thresholds | LOW | Consistent with Census POVPIP practice. Optional sensitivity analysis. |
+
+---
+
+## Section 4: Block A Implementation — 2026-03-31
+
+### 4.1 What was implemented
+
+Implemented all four Block A steps from the project plan (`generic-wondering-neumann.md`):
+
+**A1 — PUMA-to-tract crosswalk**
+- Downloaded `2020_Census_Tract_to_2020_PUMA.txt` from Census (`https://www2.census.gov/geo/docs/maps-data/data/rel2020/2020_Census_Tract_to_2020_PUMA.txt`) to `Data/us_census/geo/crosswalks/`
+- File: 85,452 tracts, 4 columns: STATEFP, COUNTYFP, TRACTCE, PUMA5CE
+- Crucially: 2020 PUMAs are built from 2020 census tracts → **1-to-1 mapping** (no area weights needed, no multi-PUMA tracts)
+- Created `SOURCE.md` in crosswalks directory
+
+**A2 — Script 04 rewrite (3 changes in one pass)**
+
+1. *FPL 200%+/400%+ split:* C17002_008 (ACS "2.00+") is now split into "200-400%" and "400%+" using PUMA-level share: `share_400plus = n_units(400%+) / n_units(200%+)`. Applied at tract level using each tract's assigned PUMA. Previously all 200%+ households were assigned ~$61k income (the 200-400% bracket avg); now 400%+ households correctly get their higher PUMA-level income avg.
+
+2. *PUMA-level allocation:* Each tract now gets its PUMA's cohort avg values, not state-level averages. Fallback to most-common PUMA if crosswalk match fails (rare). Connecticut had all 873 tracts fall back (PUMA code format issue — known, flagged for investigation).
+
+3. *Cohort-level output:* Script 04 now emits one row per `(tract, fpl150, ten, bld, hfl, ybl)` combination using independence assumption:
+   ```
+   units(tract, cohort) = total_units(tract) × P(fpl|tract) × P(hfl|tract) × P(ten,bld,ybl|PUMA)
+   ```
+   Where:
+   - `P(fpl|tract)` from C17002 (tract-level), with 400%+ split applied
+   - `P(hfl|tract)` from B25040 (tract-level)
+   - `P(ten,bld,ybl|PUMA)` from PUMA cohort joint (marginalizing over fpl and hfl) — uses the actual PUMS joint distribution, not three independent marginals, which avoids triple-counting tenure
+
+   Note: B25024 (building type) and B25034 (year built) detailed breakdowns were not collected at tract level in script 03 (only totals). Using PUMA-level joint for TEN×BLD×YBL is the right approach given available data. Future: collect detailed B25024/B25034 sub-variables if more granular allocation is needed.
+
+**A3 — Script 05 rewrite**
+- Reads cohort-level step-4 files (multiple rows per tract)
+- Converts EEP composite label format → DOE LEAD format: "OWN UTILITY GAS" → "OWNER UTILITY GAS", "REN ELECTRICITY" → "RENTER ELECTRICITY"
+- Computes weighted product columns (hincp_x_units, etc.) and valid_units columns
+- Adds 12 demographic columns (8 race/ethnicity + 4 education) as NA — v2 will compute from PUMS
+- Outputs exactly 33 columns matching DOE LEAD schema
+- Deletes step-4 intermediate files after successful assembly
+
+**A3b — Script 04a update (handle cohort-level data)**
+- Calibration ratio now uses tract-level weighted average electricity cost: `ratio = eia_avg_cost / Σ(units × avg_elec_cost) / Σ(units)` — previously used per-row avg_electricity_cost which would give cohort-specific ratios on cohort-level data (wrong: the EIA target is a tract aggregate)
+- Made idempotent: drops old calibration columns before re-running (restores uncalibrated values first to prevent double-calibration)
+- Fixed stats tracking: collect tract_stats before dropping tract_geoid helper column
+
+**A4 — Pipeline run (04 → 05 → 04a)**
+- All 52 states processed successfully
+
+### 4.2 Verification results (MI spot-check)
+
+| Check | Result | Plan expectation | Status |
+|-------|--------|-----------------|--------|
+| Rows/tract avg | 358 | ~236 (DOE LEAD) | ⚠️ Higher — expected; independence assumption creates more non-zero cells than DOE's IPF |
+| FPL brackets | All 5 present | All 5 | ✅ |
+| 400%+ populated | 235,729 MI rows | — | ✅ |
+| Composite labels | "OWNER BOTTLED GAS" etc. | DOE LEAD format | ✅ |
+| Column count | 38 (33 + 5 calib.) | 33 + calibration | ✅ |
+| Calibration applied | Median ratio 0.654 | — | ✅ |
+| All 52 states processed | 52/52 files | 52/52 | ✅ |
+| Within-state CV | 0.136 | > 0.204 (Phase 0) | ⚠️ Decreased — unexpected |
+
+### 4.3 Notable finding: within-state CV decreased
+
+Phase 0 CV was 0.204. Block A CV is 0.136. The plan expected the PUMA crosswalk to **increase** within-state variation by replacing uniform state averages with PUMA-specific values.
+
+Hypothesis for why it decreased:
+- Phase 0 used state-level HFL-weighted averages with tract-specific HFL distributions. Tracts with unusual HFL mixes (e.g., all-electric) got very different tract averages, creating high CV.
+- Block A uses PUMA cohort values with tract-specific FPL+HFL weights. Within each PUMA, electricity costs are PUMA-constant; variation comes from the HFL and FPL weights. But since electricity costs are assigned per (ten,hfl) cohort and then weighted by P(hfl|tract), the resulting tract averages are smoother.
+- The calibration ratios (now computed from weighted average, not per-row) may also compress variation differently.
+
+This is the primary methodological question for Block B diagnostics (06a): does EEP CV match DOE LEAD CV? If EEP CV < DOE LEAD CV, the spatial variation is understated.
+
+### 4.4 Connecticut PUMA fallback issue
+
+All 873 CT tracts used the state fallback PUMA. This means CT tracts couldn't be matched to PUMAs from the crosswalk. Likely cause: Connecticut reorganized its county-equivalents in 2022 (replaced 8 counties with 9 Planning Regions), which may have affected PUMA code formats in the crosswalk vs. the PUMS summary. CT electricity results are based on the most-common-PUMA fallback — lower quality than other states. Flagged for investigation in Block B or before final release.
