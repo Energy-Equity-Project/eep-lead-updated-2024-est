@@ -158,4 +158,4 @@ if (length(output_files) < length(states)) {
               length(missing), paste(missing, collapse = "\n  ")))
 }
 
-cat("\nRun 04a_calibrate_electricity.R, then 06_validation.R.\n")
+cat("\nRun 04a_calibrate_electricity.R, then 04b_calibrate_gas.R, then 06_validation.R.\n")

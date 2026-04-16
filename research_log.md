@@ -702,3 +702,33 @@ This is the primary methodological question for Block B diagnostics (06a): does 
 ### 4.4 Connecticut PUMA fallback issue
 
 All 873 CT tracts used the state fallback PUMA. This means CT tracts couldn't be matched to PUMAs from the crosswalk. Likely cause: Connecticut reorganized its county-equivalents in 2022 (replaced 8 counties with 9 Planning Regions), which may have affected PUMA code formats in the crosswalk vs. the PUMS summary. CT electricity results are based on the most-common-PUMA fallback — lower quality than other states. Flagged for investigation in Block B or before final release.
+
+---
+
+## Section 5: EIA 176 Gas Calibration — 2026-04-15
+
+### 5.1 Decision and rationale
+
+**Script:** `R/04b_calibrate_gas.R`
+
+Added state-level gas calibration using EIA Form 176 residential natural gas data. This closes the last major uncalibrated cost category — previously, gas costs were left at raw PUMS self-reported values, which are subject to the same upward reporting bias seen in electricity costs (+39% pre-calibration). The methodology comparison had flagged +84% median gas cost change vs. DOE LEAD 2022; this step disentangles real price change from PUMS reporting bias.
+
+**Key finding from EIA 176 data:** National median gas bills decreased ~12% from 2022 → 2024 (post-Ukraine-spike normalization). Some states decreased 30–38% (Iowa, Illinois, North Dakota); Nevada increased ~33%. This means the +84% divergence vs. DOE LEAD 2022 is substantially driven by PUMS overreporting, not just real gas price increases.
+
+**Method:** Direct level ratio calibration — `ratio = EIA_176_state_avg_bill / PUMS_state_weighted_avg_gas_cost`, applied uniformly to all tracts in each state (simpler than 04a since no utility-crosswalk granularity exists for gas). Guardrails: clamp to [0.3, 3.0]. Same idempotency pattern as 04a.
+
+### 5.2 Deregulated state handling
+
+**GA and OH excluded** (hard-coded override). In deregulated gas markets, EIA 176 undercounts customers by ~5–10×, producing wildly inflated per-customer average bills. Applying these ratios would drastically under-correct gas costs in those states. The data-driven check (flag if `eia_customer_count / pums_gas_households < 0.30`) also catches any additional states with severe undercounting. Future alternative sources for GA/OH: state PUC filings, AGA state-level data.
+
+**PR excluded** (no EIA 176 data — Puerto Rico not covered by Form 176). Gas calibration source set to `"excluded_no_data"`.
+
+**HI:** Very few gas customers in Hawaii — may trigger the 30% threshold data-driven exclusion. If excluded, this is correct behavior (tiny denominator makes EIA average unreliable).
+
+### 5.3 CT note
+
+Connecticut had all 873 tracts fall back to the most-common PUMA in Block A, so CT gas costs are PUMA-constant at the state fallback level. The state-level gas calibration ratio still applies correctly — it's a uniform multiplier across all CT tracts regardless of their PUMA assignment. The calibration doesn't worsen or fix the CT PUMA issue.
+
+### 5.4 Reviewer critique update
+
+Addresses critique #8 ("No gas/fuel calibration") from Section 3.3. Previous response was "no EIA equivalent exists; DOE also doesn't calibrate gas." EIA 176 provides the equivalent at state level (not utility level like EIA 861), enabling at least the systematic bias correction. Updated defense: gas is now calibrated via EIA 176 state-level ratios; the remaining limitation is lack of sub-state geographic variation (as opposed to 04a's utility-polygon granularity).

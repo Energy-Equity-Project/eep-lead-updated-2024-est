@@ -195,6 +195,99 @@ if (nrow(comparison) > 0 && require("ggplot2", quietly = TRUE)) {
 cat("\nValidation complete.\n")
 
 # ============================================================
+# GAS CALIBRATION DIAGNOSTICS (runs if 04b has been applied)
+# ============================================================
+
+sample_file_gas  <- file.path(lead_2024_dir, "mi-census_tract-lead-2024.csv")
+has_gas_calibration <- FALSE
+
+if (file.exists(sample_file_gas)) {
+  sample_cols <- names(read.csv(sample_file_gas, nrows = 1))
+  has_gas_calibration <- "gas_calibration_ratio" %in% sample_cols
+}
+
+if (!has_gas_calibration) {
+  cat("\n[Gas calibration diagnostics skipped — run 04b_calibrate_gas.R first]\n")
+} else {
+  cat("\n=== EIA 176 Gas Calibration Diagnostics ===\n")
+
+  gas_calib_stats <- map_dfr(states, function(state) {
+    f <- file.path(lead_2024_dir, paste0(state, "-census_tract-lead-2024.csv"))
+    if (!file.exists(f)) return(NULL)
+
+    d <- read.csv(f, stringsAsFactors = FALSE) %>%
+      as_tibble() %>%
+      clean_names()
+
+    if (!"gas_calibration_ratio" %in% names(d)) return(NULL)
+
+    # Use first row for state-level ratio (uniform within state)
+    ratio_val  <- d$gas_calibration_ratio[1]
+    source_val <- d$gas_calibration_source[1]
+    eia_bill   <- if ("eia_176_avg_gas_cost" %in% names(d)) d$eia_176_avg_gas_cost[1] else NA_real_
+
+    avg_gas_uncalibrated <- if ("avg_gas_cost_uncalibrated" %in% names(d))
+      sum(d$gasp_x_units_uncalibrated, na.rm = TRUE) /
+        sum(d$gasp_valid_units, na.rm = TRUE)
+    else NA_real_
+
+    avg_gas_calibrated <- sum(d$gasp_x_units, na.rm = TRUE) /
+      sum(d$gasp_valid_units, na.rm = TRUE)
+
+    tibble(
+      state                  = state,
+      gas_calibration_source = source_val,
+      gas_calibration_ratio  = ratio_val,
+      eia_176_avg_bill       = eia_bill,
+      avg_gas_uncalibrated   = avg_gas_uncalibrated,
+      avg_gas_calibrated     = avg_gas_calibrated
+    )
+  })
+
+  calibrated_states  <- gas_calib_stats %>% filter(gas_calibration_source == "eia_176")
+  excluded_states    <- gas_calib_stats %>% filter(gas_calibration_source == "excluded_deregulated")
+  no_data_states     <- gas_calib_stats %>% filter(gas_calibration_source == "excluded_no_data")
+
+  cat(sprintf("States calibrated (EIA 176): %d\n", nrow(calibrated_states)))
+  cat(sprintf("States excluded (deregulated): %d — %s\n",
+              nrow(excluded_states),
+              paste(toupper(excluded_states$state), collapse = ", ")))
+  cat(sprintf("States excluded (no data): %d — %s\n",
+              nrow(no_data_states),
+              paste(toupper(no_data_states$state), collapse = ", ")))
+
+  if (nrow(calibrated_states) > 0) {
+    ratios <- calibrated_states$gas_calibration_ratio
+    cat(sprintf("\nGas calibration ratio distribution:\n"))
+    cat(sprintf("  Min:    %.3f\n", min(ratios, na.rm = TRUE)))
+    cat(sprintf("  P10:    %.3f\n", quantile(ratios, 0.10, na.rm = TRUE)))
+    cat(sprintf("  Median: %.3f\n", median(ratios, na.rm = TRUE)))
+    cat(sprintf("  P90:    %.3f\n", quantile(ratios, 0.90, na.rm = TRUE)))
+    cat(sprintf("  Max:    %.3f\n", max(ratios, na.rm = TRUE)))
+  }
+
+  # Pre/post gas cost comparison (calibrated states only)
+  if (nrow(calibrated_states) > 0 &&
+      !all(is.na(calibrated_states$avg_gas_uncalibrated))) {
+    cat(sprintf("\nPre/post gas cost comparison (calibrated states):\n"))
+    cat(sprintf("  Mean uncalibrated avg gas:  $%.2f\n",
+                mean(calibrated_states$avg_gas_uncalibrated, na.rm = TRUE)))
+    cat(sprintf("  Mean calibrated avg gas:    $%.2f\n",
+                mean(calibrated_states$avg_gas_calibrated, na.rm = TRUE)))
+    cat(sprintf("  Mean EIA 176 avg bill:      $%.2f\n",
+                mean(calibrated_states$eia_176_avg_bill, na.rm = TRUE)))
+  }
+
+  # Write gas calibration diagnostics
+  gas_diag_file <- file.path(
+    output_dir,
+    paste0(format(Sys.Date(), "%d-%m-%Y"), "-gas-calibration-diagnostics.csv")
+  )
+  write.csv(gas_calib_stats, gas_diag_file, row.names = FALSE)
+  cat(sprintf("\nGas calibration diagnostics written to: %s\n", gas_diag_file))
+}
+
+# ============================================================
 # CALIBRATION DIAGNOSTICS (runs if 04a has been applied)
 # ============================================================
 

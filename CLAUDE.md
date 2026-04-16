@@ -36,11 +36,13 @@ Active — initial implementation
 | `R/02_process_pums_energy.R` | Compute PUMA-level cohort energy cost / income summaries |
 | `R/03_collect_acs_tract_marginals.R` | Pull ACS published tables at tract level for all states |
 | `R/04_pums_to_tract_allocation.R` | Allocate PUMA summaries to census tracts using ACS marginals |
+| `R/04a_calibrate_electricity.R` | Apply EIA 861 utility-level calibration to electricity costs |
+| `R/04b_calibrate_gas.R` | Apply EIA 176 state-level calibration to gas costs |
 | `R/05_assemble_national_dataset.R` | Combine state files into national dataset matching DOE LEAD schema |
 | `R/06_validation.R` | Compare against 2022 DOE LEAD and ACS aggregate benchmarks |
 | `R/07_methodology_comparison.R` | DOE IPF vs. EEP PUMS Direct comparison document |
 
-Run scripts in numbered order (01 → 07). Scripts 01 and 02 are duplicates of the pipeline-core versions (same logic, same paths) — maintained here for public reproducibility.
+Run scripts in numbered order (01 → 07), with 04a and 04b run after 05: 05 → 04a → 04b → 06. Scripts 01 and 02 are duplicates of the pipeline-core versions (same logic, same paths) — maintained here for public reproducibility.
 
 ## Outputs
 
