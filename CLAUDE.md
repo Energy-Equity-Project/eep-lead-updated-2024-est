@@ -38,17 +38,19 @@ Active — initial implementation
 | `R/04_pums_to_tract_allocation.R` | Allocate PUMA summaries to census tracts using ACS marginals |
 | `R/04a_calibrate_electricity.R` | Apply EIA 861 utility-level calibration to electricity costs |
 | `R/04b_calibrate_gas.R` | Apply EIA 176 state-level calibration to gas costs |
+| `R/04c_build_national_parquet.R` | Consolidate all per-state CSVs into a single national Parquet |
 | `R/05_assemble_national_dataset.R` | Combine state files into national dataset matching DOE LEAD schema |
 | `R/06_validation.R` | Compare against 2022 DOE LEAD and ACS aggregate benchmarks |
 | `R/07_methodology_comparison.R` | DOE IPF vs. EEP PUMS Direct comparison document |
 
-Run scripts in numbered order (01 → 07), with 04a and 04b run after 05: 05 → 04a → 04b → 06. Scripts 01 and 02 are duplicates of the pipeline-core versions (same logic, same paths) — maintained here for public reproducibility.
+Run scripts in numbered order (01 → 07), with 04a, 04b, and 04c run after 05: 05 → 04a → 04b → 04c → 06. Scripts 01 and 02 are duplicates of the pipeline-core versions (same logic, same paths) — maintained here for public reproducibility.
 
 ## Outputs
 
 | File | Description |
 |------|-------------|
 | `../../../Cleaned_Data/doe/lead_eep_2024/[state]-census_tract-lead-2024.csv` | EEP LEAD 2024 estimates, one file per state (DOE LEAD-compatible schema) |
+| `../../../Cleaned_Data/doe/lead_eep_2024/census_tract-lead-2024-national.parquet` | Consolidated national Parquet (all states; Snappy-compressed; produced by 04c) |
 | `outputs/06_validation_report.csv` | State-level comparison of EEP LEAD 2024 vs. DOE LEAD 2022 |
 | `outputs/07_methodology_comparison.md` | Narrative comparison of IPF vs. PUMS Direct approaches |
 | `plots/` | State-level change maps and distribution comparisons |

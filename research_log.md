@@ -717,18 +717,109 @@ Added state-level gas calibration using EIA Form 176 residential natural gas dat
 
 **Method:** Direct level ratio calibration — `ratio = EIA_176_state_avg_bill / PUMS_state_weighted_avg_gas_cost`, applied uniformly to all tracts in each state (simpler than 04a since no utility-crosswalk granularity exists for gas). Guardrails: clamp to [0.3, 3.0]. Same idempotency pattern as 04a.
 
-### 5.2 Deregulated state handling
+### 5.2 Excluded states — full accounting (2026-04-15 run)
 
-**GA and OH excluded** (hard-coded override). In deregulated gas markets, EIA 176 undercounts customers by ~5–10×, producing wildly inflated per-customer average bills. Applying these ratios would drastically under-correct gas costs in those states. The data-driven check (flag if `eia_customer_count / pums_gas_households < 0.30`) also catches any additional states with severe undercounting. Future alternative sources for GA/OH: state PUC filings, AGA state-level data.
+**7 states excluded total:** FL, GA, HI, ME, OH, VT (deregulated/unreliable) + PR (no data).
 
-**PR excluded** (no EIA 176 data — Puerto Rico not covered by Form 176). Gas calibration source set to `"excluded_no_data"`.
+| State | Exclusion type | Reason |
+|-------|---------------|--------|
+| GA | Hard-coded override | Deregulated gas market — EIA 176 undercounts customers ~5–10×, inflating per-customer bill |
+| OH | Hard-coded override | Deregulated gas market — same issue as GA |
+| FL | Data-driven threshold | `eia_customer_count / pums_gas_households < 0.30` — very low gas penetration in FL; EIA 176 customer count far below PUMS gas households, making per-customer average unreliable |
+| HI | Data-driven threshold | Very few gas customers statewide; tiny EIA 176 denominator makes state average unreliable |
+| ME | Data-driven threshold | Low gas penetration (propane-heavy state); EIA 176 customer count below 30% threshold |
+| VT | Data-driven threshold | Low gas penetration (propane-heavy state); EIA 176 customer count below 30% threshold |
+| PR | No EIA 176 data | Puerto Rico not covered by Form 176; `gas_calibration_source = "excluded_no_data"` |
 
-**HI:** Very few gas customers in Hawaii — may trigger the 30% threshold data-driven exclusion. If excluded, this is correct behavior (tiny denominator makes EIA average unreliable).
+**⚠️ Flag — ME and VT:** Both are regulated gas markets (not deregulated like GA/OH), so the exclusion reason is different — low gas penetration rather than market structure. The data-driven threshold correctly catches them, but the exclusion label `"excluded_deregulated"` is misleading for these two states. The underlying issue is that EIA 176 average bills in low-penetration states are unreliable (few customers, high variance), not that the market is deregulated. Consider a separate `"excluded_low_penetration"` source label in a future revision, and investigate AGA or EIA SEDS as alternative sources for ME and VT gas cost benchmarks.
 
-### 5.3 CT note
+**GA and OH note:** Future alternative data sources to investigate — state PUC filings, AGA state-level data, or EIA Natural Gas Annual state-level revenue/customer counts.
+
+### 5.3 Calibration results (2026-04-15 run)
+
+**45 states calibrated** via EIA 176 (out of 52).
+
+| Metric | Value |
+|--------|-------|
+| States calibrated | 45 |
+| States excluded (deregulated/low-penetration) | 6 — FL, GA, HI, ME, OH, VT |
+| States excluded (no data) | 1 — PR |
+| Calibration ratio — Min | 0.400 (SD) |
+| Calibration ratio — P10 | 0.448 |
+| Calibration ratio — Median | 0.618 |
+| Calibration ratio — P90 | 0.848 |
+| Calibration ratio — Max | 1.213 (DC) |
+| Ratios at guardrail floor (0.3) | 0 |
+| Ratios at guardrail ceiling (3.0) | 0 |
+| Mean uncalibrated avg gas cost | $1,376.61/unit |
+| Mean calibrated avg gas cost | $881.17/unit |
+| Mean EIA 176 avg bill | $881.17/unit |
+
+Selected state ratios (notable):
+- **DC: 1.213** — only state with upward calibration; EIA 176 bills exceed PUMS self-reports (DC has high gas prices and possibly underreporting in PUMS for urban renters)
+- **IA: 0.435, ND: 0.427, SD: 0.400, MT: 0.416, WI: 0.445** — large downward adjustments; Midwest states that saw the sharpest post-Ukraine gas price normalization
+- **MA: 0.833, NY: 0.892, RI: 0.886** — near-neutral to mild downward; New England high gas prices partially offset PUMS overreporting
+
+**Pre/post validation results (national mean, post-04a + 04b):**
+
+| Metric | Pre-calibration | Post-04a only | Post-04a + 04b |
+|--------|----------------|--------------|----------------|
+| Income change | -43.0% | -44.7% | +3.0% (Block A FPL fix) |
+| Electricity cost change | +39.3% | +10.1% | +10.1% (unchanged — 04b doesn't touch electricity) |
+| Gas cost change | +84.1% | +126.8% | **+67.3%** |
+| Other fuel cost change | -41.2% | -36.4% | -40.7% |
+
+Gas divergence narrowed from +127% → +67% post-calibration (~60pp correction). Remaining +67% reflects real gas price increases in the 2021–2024 PUMS reference period (includes 2022–23 Ukraine-driven spike) relative to DOE LEAD 2022 baseline.
+
+**Spotlight states (post-04a + 04b):**
+
+| State | Income Δ | Electricity Δ | Gas Δ | Other Fuel Δ |
+|-------|----------|--------------|-------|-------------|
+| CO | +4.3% | +2.9% | **-29.3%** | — |
+| GA | +1.5% | -0.6% | +336% | — |
+| KY | -0.8% | -4.1% | **+36.0%** | — |
+| MI | +1.1% | +1.7% | **-25.0%** | — |
+
+CO and MI gas decreasing vs DOE 2022 is plausible — both states had above-average post-Ukraine spikes in the PUMS reference period that have since normalized. GA remains very high (+336%) because it was excluded from gas calibration (deregulated market).
+
+### 5.5 CT note
 
 Connecticut had all 873 tracts fall back to the most-common PUMA in Block A, so CT gas costs are PUMA-constant at the state fallback level. The state-level gas calibration ratio still applies correctly — it's a uniform multiplier across all CT tracts regardless of their PUMA assignment. The calibration doesn't worsen or fix the CT PUMA issue.
 
-### 5.4 Reviewer critique update
+### 5.6 Reviewer critique update
 
 Addresses critique #8 ("No gas/fuel calibration") from Section 3.3. Previous response was "no EIA equivalent exists; DOE also doesn't calibrate gas." EIA 176 provides the equivalent at state level (not utility level like EIA 861), enabling at least the systematic bias correction. Updated defense: gas is now calibrated via EIA 176 state-level ratios; the remaining limitation is lack of sub-state geographic variation (as opposed to 04a's utility-polygon granularity).
+
+---
+
+## Section 6: National Parquet Output and 06 Refactor — 2026-04-16
+
+### 6.1 New artifact: `census_tract-lead-2024-national.parquet`
+
+**Script:** `R/04c_build_national_parquet.R`
+
+Added a new consolidation step (04c) that globs all 52 per-state CSVs after calibration, validates schema consistency across files, binds them into a single frame, and writes a Snappy-compressed Parquet to `../../../Cleaned_Data/doe/lead_eep_2024/census_tract-lead-2024-national.parquet`.
+
+**Rationale:** Downstream consumers (including 06 itself) previously had to read-and-row-bind 52 CSVs independently — slow, I/O-heavy, and fragile if any state CSV changes schema. The national Parquet gives them one compressed columnar file. Per-state CSVs remain intact as the source of truth and for state-specific consumers.
+
+**Why a separate script rather than appending to 04b:** 04a and 04b are each independently re-runnable. Coupling the Parquet write to 04b's loop would silently stale the Parquet any time 04a is re-run alone. A standalone 04c run against the finished state CSVs is always accurate. 04c is also purely read/write — no calibration logic — which keeps it cheap to re-run and easy to reason about.
+
+**Execution order updated:** `05 → 04a → 04b → 04c → 06`
+
+### 6.2 06_validation.R refactored to use parquet
+
+Migrated all five per-state CSV loops in `06_validation.R` to read the national Parquet once at startup (`read_parquet` via `arrow`) and perform `group_by(state)` summarise passes:
+
+| Loop | Was | Now |
+|------|-----|-----|
+| Main comparison (2024 side) | `map_dfr` over 52 CSVs | `group_by(state) %>% summarise(...)` on `lead_2024` |
+| Gas calibration diagnostics | `map_dfr` over 52 CSVs | `group_by(state) %>% summarise(...)` on `lead_2024` |
+| Electricity calibration stats | `map_dfr` over 52 CSVs | `group_by(state) %>% summarise(...)` on `lead_2024` |
+| Revenue aggregate check | `map_dfr` over 52 CSVs | `group_by(state) %>% summarise(...)` on `lead_2024` |
+| Calibration ratio histogram | `map_dfr` over 52 CSVs | `select(state, ratio = calibration_ratio)` from `lead_2024` |
+
+The 2022 DOE LEAD side of the main comparison still reads per-state CSVs — DOE LEAD 2022 is external input with no equivalent parquet, so `summarise_state_lead()` is retained for that side only.
+
+The `has_calibration` and `has_gas_calibration` sentinels were updated from reading a sample state CSV to checking `names(lead_2024)` directly — cheaper and consistent with the single-load approach.
+
+Output filenames and numeric results are semantically identical to the pre-refactor outputs.
